@@ -5,9 +5,9 @@ services:
     # build: .
     restart: unless-stopped
     ports:
-      - "8321:8321"
+      - "${PORT:-8321}:${PORT:-8321}"
     environment:
       AUTH_TOKEN: ${AUTH_TOKEN:?set AUTH_TOKEN in .env}
+      PORT: ${PORT:-8321}
       # REGION: us
-      # PORT: 8321
       # CACHE_TTL: 60

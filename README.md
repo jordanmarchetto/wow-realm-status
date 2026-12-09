@@ -11,16 +11,23 @@ No dependencies — Python 3 stdlib only.
 
 | Endpoint | Auth | 200 | 503 | 500 |
 |---|---|---|---|---|
+| `/` (or `/ui`) | yes | HTML dashboard of every realm | — | checker broken |
 | `/health` | no | service alive | — | — |
 | `/realms` | yes | all realms JSON | — | checker broken |
 | `/realm/<slug>` | yes | realm online | realm offline | checker broken |
+
+The dashboard is a human healthcheck: every realm with an up/down dot,
+a "stale data" banner if refreshes are failing, and an "all realms
+offline" warning when the data looks bogus rather than a real outage.
+It re-renders with the page every `CACHE_TTL` seconds.
 
 500 vs 503 matters: Kuma marks both down, but the body tells you whether
 the realm is down or the checker lost contact with Blizzard.
 
 ## Auth
 
-Every endpoint except `/health` requires a token, either as:
+Every endpoint except `/health` requires a token (the dashboard too, so
+open it as `http://<host>:<port>/?token=<AUTH_TOKEN>`), either as:
 
 ```
 Authorization: Bearer <AUTH_TOKEN>
@@ -82,7 +89,7 @@ token rides in the query string.
 | Env var | Default | Meaning |
 |---|---|---|
 | `AUTH_TOKEN` | (required) | Bearer token for all endpoints but `/health` |
-| `PORT` | `8321` | Listen port |
+| `PORT` | `8321` | Listen port (compose maps the same value on the host) |
 | `REGION` | `us` | Blizzard region (`us`, `eu`, ...) |
 | `CACHE_TTL` | `60` | Seconds between Blizzard refreshes |
 | `QUERY_HASH` | built-in | Override the persisted-query hash fallback |
