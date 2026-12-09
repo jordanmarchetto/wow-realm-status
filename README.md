@@ -49,12 +49,18 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 
 ## Docker
 
+The included `docker-compose.yml` runs the published image. Copy the env
+file, tweak it, and go:
+
 ```sh
-cp .env.example .env    # optionally set AUTH_TOKEN
+cp .env.example .env    # optionally set AUTH_TOKEN, PORT
 docker compose up -d
 ```
 
-Or pull the published image:
+To build from this checkout instead, uncomment the `build: .` line in
+`docker-compose.yml`.
+
+Or run the image directly:
 
 ```sh
 docker run -d --name wow-realm-status \
@@ -67,31 +73,38 @@ Images are built and published to GHCR on every push to `main` and on
 
 ## Try it
 
+With auth enabled:
+
 ```sh
 TOKEN=<your AUTH_TOKEN>
 curl -H "Authorization: Bearer $TOKEN" localhost:8321/realms | head
 curl -i -H "Authorization: Bearer $TOKEN" localhost:8321/realm/aegwynn
 ```
 
+Without `AUTH_TOKEN`, drop the header entirely.
+
 Realm slugs come from `/realms` (e.g. `aegwynn`, `illidan`, `area-52`).
 
 ## Uptime Kuma
 
-Add an **HTTP Monitor** on:
+Add an **HTTP Monitor** on the realm endpoint:
 
 ```
-http://<host>:8321/realm/<slug>?token=<AUTH_TOKEN>
+http://<host>:8321/realm/<slug>
 ```
 
-Kuma's HTTP monitors can't send custom headers, hence the `?token=` form.
-Keep the URL internal (don't expose it to the public internet) since the
-token rides in the query string.
+The default status-code check is all you need: 2xx = realm up, 503 =
+realm down, 500 = this service can't reach Blizzard.
+
+If you enabled `AUTH_TOKEN`, Kuma's HTTP monitors can't send custom
+headers, so append `?token=<AUTH_TOKEN>` to the monitor URL and keep the
+URL off the public internet since the token rides in the query string.
 
 ## Configuration
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `AUTH_TOKEN` | (required) | Bearer token for all endpoints but `/health` |
+| `AUTH_TOKEN` | (unset = open) | Bearer token for all endpoints but `/health` |
 | `PORT` | `8321` | Listen port (compose maps the same value on the host) |
 | `REGION` | `us` | Blizzard region (`us`, `eu`, ...) |
 | `CACHE_TTL` | `60` | Seconds between Blizzard refreshes |
@@ -116,9 +129,13 @@ Known limitations:
 
 ## systemd (bare metal)
 
+Edit `wow-realm-status.service` first: point `ExecStart`/
+`WorkingDirectory` at your checkout (defaults to `/opt/wow-realm-status`),
+and uncomment `EnvironmentFile=/etc/wow-realm-status.env` if you want
+auth (that file should contain `AUTH_TOKEN=...`, mode 600).
+
 ```sh
 sudo cp wow-realm-status.service /etc/systemd/system/
-# edit the unit to set AUTH_TOKEN (e.g. EnvironmentFile=/etc/wow-realm-status.env)
 sudo systemctl daemon-reload
 sudo systemctl enable --now wow-realm-status
 ```

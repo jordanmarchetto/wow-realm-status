@@ -4,8 +4,11 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /home/jmarchetto/workspace/wow-realm-status/app.py
-WorkingDirectory=/home/jmarchetto/workspace/wow-realm-status
+# Adjust these paths to your checkout.
+ExecStart=/usr/bin/python3 /opt/wow-realm-status/app.py
+WorkingDirectory=/opt/wow-realm-status
+# Optional: put AUTH_TOKEN=... in this file (mode 600) to require auth.
+#EnvironmentFile=/etc/wow-realm-status.env
 Environment=PORT=8321
 Environment=REGION=us
 Restart=on-failure

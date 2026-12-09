@@ -7,7 +7,7 @@ services:
     ports:
       - "${PORT:-8321}:${PORT:-8321}"
     environment:
-      AUTH_TOKEN: ${AUTH_TOKEN:?set AUTH_TOKEN in .env}
+      AUTH_TOKEN: ${AUTH_TOKEN:-}  # optional; unset = open access
       PORT: ${PORT:-8321}
       # REGION: us
       # CACHE_TTL: 60
