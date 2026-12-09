@@ -10,11 +10,11 @@ plain REST so Uptime Kuma (or anything else) can monitor a single realm:
   GET /realms          -> 200, {slug: {name, online, ...}} for the region
   GET /realm/<slug>    -> 200 online / 503 offline / 500 checker error
 
-All endpoints except /health require `Authorization: Bearer <AUTH_TOKEN>`
-or `?token=<AUTH_TOKEN>` (the query form exists because Uptime Kuma's
-HTTP monitors can't send custom headers).
-The server refuses to start without AUTH_TOKEN set, so a misconfigured
-deploy fails closed instead of exposing an open proxy to Blizzard.
+If AUTH_TOKEN is set, every endpoint except /health requires
+`Authorization: Bearer <AUTH_TOKEN>` or `?token=<AUTH_TOKEN>` (the query
+form exists because Uptime Kuma's HTTP monitors can't send custom
+headers). If AUTH_TOKEN is unset the API is open — fine on a LAN, but
+anyone who can reach the port can query it.
 
 Exit codes and 500s are deliberate: if we can't reach or parse Blizzard,
 Kuma should page you, not report "realm up".
@@ -40,9 +40,8 @@ FALLBACK_HASH = os.environ.get(
 CACHE_TTL = int(os.environ.get("CACHE_TTL", "60"))
 UA = "Mozilla/5.0 (compatible; wow-realm-status/1.0)"
 
+# Optional: unset means open access (LAN-only deploys).
 AUTH_TOKEN = os.environ.get("AUTH_TOKEN", "")
-if not AUTH_TOKEN:
-    raise SystemExit("AUTH_TOKEN must be set (see README); refusing to start unauthenticated")
 
 
 def http_get(url, timeout=20):
@@ -197,6 +196,8 @@ def render_page(realms, fetched_at, warnings):
 
 class Handler(BaseHTTPRequestHandler):
     def _authorized(self):
+        if not AUTH_TOKEN:
+            return True
         header = self.headers.get("Authorization", "")
         scheme, _, token = header.partition(" ")
         if scheme.lower() == "bearer" and secrets.compare_digest(

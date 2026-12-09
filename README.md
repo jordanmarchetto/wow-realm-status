@@ -9,12 +9,14 @@ No dependencies — Python 3 stdlib only.
 
 ## Endpoints
 
-| Endpoint | Auth | 200 | 503 | 500 |
+| Endpoint | Auth* | 200 | 503 | 500 |
 |---|---|---|---|---|
 | `/` (or `/ui`) | yes | HTML dashboard of every realm | — | checker broken |
 | `/health` | no | service alive | — | — |
 | `/realms` | yes | all realms JSON | — | checker broken |
 | `/realm/<slug>` | yes | realm online | realm offline | checker broken |
+
+\* Auth applies only when `AUTH_TOKEN` is set; see below.
 
 The dashboard is a human healthcheck: every realm with an up/down dot,
 a "stale data" banner if refreshes are failing, and an "all realms
@@ -26,8 +28,9 @@ the realm is down or the checker lost contact with Blizzard.
 
 ## Auth
 
-Every endpoint except `/health` requires a token (the dashboard too, so
-open it as `http://<host>:<port>/?token=<AUTH_TOKEN>`), either as:
+Auth is **optional**. If `AUTH_TOKEN` is set, every endpoint except
+`/health` requires a token (the dashboard too, so open it as
+`http://<host>:<port>/?token=<AUTH_TOKEN>`), either as:
 
 ```
 Authorization: Bearer <AUTH_TOKEN>
@@ -36,9 +39,9 @@ Authorization: Bearer <AUTH_TOKEN>
 or as a query parameter, `?token=<AUTH_TOKEN>` — the query form exists
 because Uptime Kuma's HTTP monitors can't send custom headers.
 
-`AUTH_TOKEN` is required — the server refuses to start without it, so a
-misconfigured deploy fails closed instead of exposing an open relay.
-Generate one with:
+If `AUTH_TOKEN` is unset, the API is open — reasonable on a LAN, but
+don't expose it to the internet without a token.
+Generate a token with:
 
 ```sh
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -47,7 +50,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ## Docker
 
 ```sh
-cp .env.example .env    # then set AUTH_TOKEN
+cp .env.example .env    # optionally set AUTH_TOKEN
 docker compose up -d
 ```
 
