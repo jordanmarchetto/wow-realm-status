@@ -1,0 +1,118 @@
+# wow-realm-status
+
+Self-hostable REST API for WoW realm status, wrapping the undocumented
+GraphQL endpoint behind
+`worldofwarcraft.blizzard.com/.../server-status`. Designed for Uptime
+Kuma, but any monitor or script can use it.
+
+No dependencies — Python 3 stdlib only.
+
+## Endpoints
+
+| Endpoint | Auth | 200 | 503 | 500 |
+|---|---|---|---|---|
+| `/health` | no | service alive | — | — |
+| `/realms` | yes | all realms JSON | — | checker broken |
+| `/realm/<slug>` | yes | realm online | realm offline | checker broken |
+
+500 vs 503 matters: Kuma marks both down, but the body tells you whether
+the realm is down or the checker lost contact with Blizzard.
+
+## Auth
+
+Every endpoint except `/health` requires a token, either as:
+
+```
+Authorization: Bearer <AUTH_TOKEN>
+```
+
+or as a query parameter, `?token=<AUTH_TOKEN>` — the query form exists
+because Uptime Kuma's HTTP monitors can't send custom headers.
+
+`AUTH_TOKEN` is required — the server refuses to start without it, so a
+misconfigured deploy fails closed instead of exposing an open relay.
+Generate one with:
+
+```sh
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+## Docker
+
+```sh
+cp .env.example .env    # then set AUTH_TOKEN
+docker compose up -d
+```
+
+Or pull the published image:
+
+```sh
+docker run -d --name wow-realm-status \
+  -e AUTH_TOKEN=<token> -p 8321:8321 \
+  ghcr.io/jordanmarchetto/wow-realm-status:latest
+```
+
+Images are built and published to GHCR on every push to `main` and on
+`v*` tags.
+
+## Try it
+
+```sh
+TOKEN=<your AUTH_TOKEN>
+curl -H "Authorization: Bearer $TOKEN" localhost:8321/realms | head
+curl -i -H "Authorization: Bearer $TOKEN" localhost:8321/realm/aegwynn
+```
+
+Realm slugs come from `/realms` (e.g. `aegwynn`, `illidan`, `area-52`).
+
+## Uptime Kuma
+
+Add an **HTTP Monitor** on:
+
+```
+http://<host>:8321/realm/<slug>?token=<AUTH_TOKEN>
+```
+
+Kuma's HTTP monitors can't send custom headers, hence the `?token=` form.
+Keep the URL internal (don't expose it to the public internet) since the
+token rides in the query string.
+
+## Configuration
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `AUTH_TOKEN` | (required) | Bearer token for all endpoints but `/health` |
+| `PORT` | `8321` | Listen port |
+| `REGION` | `us` | Blizzard region (`us`, `eu`, ...) |
+| `CACHE_TTL` | `60` | Seconds between Blizzard refreshes |
+| `QUERY_HASH` | built-in | Override the persisted-query hash fallback |
+
+## How it survives Blizzard deploys
+
+The GraphQL endpoint only accepts persisted queries. The service scrapes
+the current `documentId`s out of the page's `realm-status.*.js` bundle on
+every cache refresh and probes them until one returns data, so a rotated
+hash self-heals.
+
+Known limitations:
+
+- Undocumented API; Blizzard can change or block it without notice. The
+  hash-rotation scraping is best-effort, not a contract.
+- A refresh failure serves stale cache for a while before erroring, so a
+  brief Blizzard hiccup doesn't flap your monitor.
+- `online: false` on every realm at once is treated as suspect data
+  (logged as a warning), since we've seen transient all-false responses
+  that didn't match a real outage.
+
+## systemd (bare metal)
+
+```sh
+sudo cp wow-realm-status.service /etc/systemd/system/
+# edit the unit to set AUTH_TOKEN (e.g. EnvironmentFile=/etc/wow-realm-status.env)
+sudo systemctl daemon-reload
+sudo systemctl enable --now wow-realm-status
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

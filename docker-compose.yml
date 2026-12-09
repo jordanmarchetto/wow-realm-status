@@ -1,0 +1,13 @@
+services:
+  wow-realm-status:
+    image: ghcr.io/jordanmarchetto/wow-realm-status:latest
+    # Uncomment to build locally instead of pulling:
+    # build: .
+    restart: unless-stopped
+    ports:
+      - "8321:8321"
+    environment:
+      AUTH_TOKEN: ${AUTH_TOKEN:?set AUTH_TOKEN in .env}
+      # REGION: us
+      # PORT: 8321
+      # CACHE_TTL: 60

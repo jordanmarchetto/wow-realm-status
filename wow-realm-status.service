@@ -1,0 +1,15 @@
+[Unit]
+Description=WoW realm status REST wrapper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /home/jmarchetto/workspace/wow-realm-status/app.py
+WorkingDirectory=/home/jmarchetto/workspace/wow-realm-status
+Environment=PORT=8321
+Environment=REGION=us
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

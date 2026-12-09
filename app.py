@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Tiny REST wrapper around Blizzard's undocumented realm-status GraphQL.
+
+The worldsoul server-status page is an SPA backed by a persisted-query-only
+GraphQL endpoint. This service refreshes realm status on a timer and exposes
+plain REST so Uptime Kuma (or anything else) can monitor a single realm:
+
+  GET /health          -> 200, service liveness (no auth, no Blizzard call)
+  GET /realms          -> 200, {slug: {name, online, ...}} for the region
+  GET /realm/<slug>    -> 200 online / 503 offline / 500 checker error
+
+All endpoints except /health require `Authorization: Bearer <AUTH_TOKEN>`
+or `?token=<AUTH_TOKEN>` (the query form exists because Uptime Kuma's
+HTTP monitors can't send custom headers).
+The server refuses to start without AUTH_TOKEN set, so a misconfigured
+deploy fails closed instead of exposing an open proxy to Blizzard.
+
+Exit codes and 500s are deliberate: if we can't reach or parse Blizzard,
+Kuma should page you, not report "realm up".
+"""
+
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BASE = "https://worldofwarcraft.blizzard.com"
+PAGE_URL = f"{BASE}/en-us/worldsoul/{os.environ.get('REGION', 'us')}/server-status"
+GRAPHQL_URL = f"{BASE}/en-us/graphql"
+FALLBACK_HASH = os.environ.get(
+    "QUERY_HASH",
+    "e890f42a5375f136b9f9165408fb2bc372cc5f88be0b21e7dc681a70d9999c67",
+)
+CACHE_TTL = int(os.environ.get("CACHE_TTL", "60"))
+UA = "Mozilla/5.0 (compatible; wow-realm-status/1.0)"
+
+AUTH_TOKEN = os.environ.get("AUTH_TOKEN", "")
+if not AUTH_TOKEN:
+    raise SystemExit("AUTH_TOKEN must be set (see README); refusing to start unauthenticated")
+
+
+def http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def http_post_json(url, payload, timeout=20):
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"User-Agent": UA, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def find_query_hashes():
+    """Scrape the current documentIds out of the realm-status JS bundle.
+
+    Blizzard rotates these on deploy. Order is unknown, so callers probe
+    them in sequence until one returns data.
+    """
+    html = http_get(PAGE_URL)
+    bundle = re.search(r"realm-status\.[0-9a-f]+\.js", html)
+    if not bundle:
+        raise RuntimeError("realm-status JS bundle not found on page")
+    js = http_get(f"https://assets-bwa.worldofwarcraft.blizzard.com/{bundle.group(0)}")
+    hashes = re.findall(r'documentId="([0-9a-f]{64})"', js)
+    if not hashes:
+        raise RuntimeError("no documentIds found in bundle")
+    # The known-good hash first if still present, then the rest.
+    ordered = sorted(set(hashes), key=lambda h: h != FALLBACK_HASH)
+    return ordered
+
+
+def fetch_realms(hashes):
+    """Try each hash until GraphQL returns a realm list. Returns (realms, hash)."""
+    last_err = None
+    for h in hashes:
+        payload = {
+            "extensions": {
+                "persistedQuery": {"version": 1, "sha256Hash": h}
+            },
+            "variables": {"input": {"compoundRegionGameVersionSlug": os.environ.get("REGION", "us")}},
+        }
+        try:
+            body = http_post_json(GRAPHQL_URL, payload)
+        except Exception as exc:  # noqa: BLE001 - report, try next hash
+            last_err = exc
+            continue
+        realms = (body.get("data") or {}).get("Realms")
+        if realms:
+            return realms, h
+        last_err = RuntimeError(f"hash {h[:8]}: {json.dumps(body.get('errors'))[:200]}")
+    raise RuntimeError(f"all query hashes failed: {last_err}")
+
+
+class Cache:
+    def __init__(self):
+        self.realms = {}       # slug -> realm dict
+        self.hash = FALLBACK_HASH
+        self.fetched_at = 0.0
+        self.last_error = None
+
+    def refresh(self):
+        if time.time() - self.fetched_at < CACHE_TTL and self.realms:
+            return
+        hashes = find_query_hashes()
+        # Probe the working hash first, then any others.
+        hashes.sort(key=lambda h: h != self.hash)
+        realms, used = fetch_realms(hashes)
+        by_slug = {r["slug"]: r for r in realms}
+        online_count = sum(1 for r in realms if r.get("online"))
+        # Sanity check: all-offline usually means bad data, not a real outage.
+        if online_count == 0 and realms:
+            print(f"WARNING: 0/{len(realms)} realms online; data may be stale", flush=True)
+        self.realms = by_slug
+        self.hash = used
+        self.fetched_at = time.time()
+        self.last_error = None
+
+    def get(self):
+        try:
+            self.refresh()
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            if not self.realms:
+                raise
+            print(f"WARNING: refresh failed, serving stale cache: {exc}", flush=True)
+        return self.realms
+
+
+CACHE = Cache()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _authorized(self):
+        header = self.headers.get("Authorization", "")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() == "bearer" and secrets.compare_digest(
+            token.strip(), AUTH_TOKEN
+        ):
+            return True
+        # Query-param fallback for monitors that can't send headers.
+        query = parse_qs(urlparse(self.path).query)
+        tokens = query.get("token", [])
+        return bool(tokens) and secrets.compare_digest(tokens[0], AUTH_TOKEN)
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, indent=2).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?")[0].rstrip("/")
+        try:
+            if path in ("", "/health"):
+                self._send(200, {"status": "ok", "fetched_at": self._iso()})
+            elif not self._authorized():
+                self._send(401, {"error": "missing or invalid auth token"})
+            elif path == "/realms":
+                realms = CACHE.get()
+                slim = {
+                    slug: {"name": r["name"], "online": r.get("online")}
+                    for slug, r in realms.items()
+                }
+                self._send(200, {"region": os.environ.get("REGION", "us"), "realms": slim})
+            elif path.startswith("/realm/"):
+                slug = path.removeprefix("/realm/")
+                realms = CACHE.get()
+                realm = realms.get(slug)
+                if realm is None:
+                    self._send(404, {"error": f"unknown realm slug {slug!r}"})
+                elif realm.get("online"):
+                    self._send(200, {"name": realm["name"], "online": True})
+                else:
+                    self._send(503, {"name": realm["name"], "online": False})
+            else:
+                self._send(404, {"error": "not found"})
+        except Exception as exc:  # noqa: BLE001
+            # 500 = checker broken, distinct from 503 = realm down.
+            self._send(500, {"error": str(exc)})
+
+    def _iso(self):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(CACHE.fetched_at))
+
+    def log_message(self, fmt, *args):
+        print(f"{self.address_string()} {fmt % args}", flush=True)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8321"))
+    # Warm the cache so the first Kuma poll isn't a cold miss.
+    try:
+        CACHE.refresh()
+        print(f"cached {len(CACHE.realms)} realms (hash {CACHE.hash[:8]})", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: initial refresh failed: {exc}", flush=True)
+    print(f"listening on :{port}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
