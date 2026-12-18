@@ -156,14 +156,50 @@ PAGE = """<!doctype html>
   .down::before { content: "\25CF"; color: #e44; margin-right: .4rem; }
   .meta { color: #888; font-size: .85rem; }
   .warn { background: #630; padding: .5rem .8rem; border-radius: 4px; }
+  .fav-btn { background: none; border: none; cursor: pointer; font-size: 1rem; color: #666; padding: 0 .2rem; }
+  .fav-btn.on { color: #fc3; }
 </style>
+<script>
+  // Favorites live in browser localStorage; this page is server-rendered,
+  // so we re-sort rows client-side on load (and after each meta refresh).
+  const FAV_KEY = "wow-realm-favorites";
+  function getFavs() {
+    try { return JSON.parse(localStorage.getItem(FAV_KEY)) || []; } catch (e) { return []; }
+  }
+  function setFavs(favs) { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+  function toggleFav(slug) {
+    let favs = getFavs();
+    favs = favs.includes(slug) ? favs.filter(s => s !== slug) : favs.concat(slug);
+    setFavs(favs);
+    applyFavorites();
+  }
+  function applyFavorites() {
+    const favs = getFavs();
+    const tbody = document.querySelector("tbody");
+    if (!tbody) return;
+    const rows = Array.from(tbody.rows);
+    rows.sort((a, b) => {
+      const fa = favs.includes(a.dataset.slug) ? 0 : 1;
+      const fb = favs.includes(b.dataset.slug) ? 0 : 1;
+      return fa - fb;
+    });
+    rows.forEach(row => {
+      tbody.appendChild(row);
+      const btn = row.querySelector(".fav-btn");
+      const on = favs.includes(row.dataset.slug);
+      btn.textContent = on ? "\u2605" : "\u2606";
+      btn.classList.toggle("on", on);
+    });
+  }
+  document.addEventListener("DOMContentLoaded", applyFavorites);
+</script>
 </head>
 <body>
 <h1>WoW realm status — __REGION__</h1>
 <p class="meta">Fetched __FETCHED__ · refreshes every __TTL__s</p>
 __WARNINGS__
 <table>
-<thead><tr><th>Realm</th><th>Status</th><th>Slug</th></tr></thead>
+<thead><tr><th></th><th>Realm</th><th>Status</th><th>Slug</th></tr></thead>
 <tbody>
 __ROWS__
 </tbody>
@@ -180,7 +216,10 @@ def render_page(realms, fetched_at, warnings):
         state = "up" if r.get("online") else "down"
         label = "Online" if r.get("online") else "Offline"
         rows.append(
-            f'<tr><td>{r["name"]}</td>'
+            f'<tr data-slug="{slug}">'
+            f'<td><button class="fav-btn" title="favorite" '
+            f'onclick="toggleFav(\'{slug}\')">\u2606</button></td>'
+            f'<td>{r["name"]}</td>'
             f'<td class="{state}">{label}</td>'
             f'<td class="meta">{slug}</td></tr>'
         )

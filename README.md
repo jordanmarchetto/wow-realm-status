@@ -22,6 +22,8 @@ The dashboard is a human healthcheck: every realm with an up/down dot,
 a "stale data" banner if refreshes are failing, and an "all realms
 offline" warning when the data looks bogus rather than a real outage.
 It re-renders with the page every `CACHE_TTL` seconds.
+Star a realm to favorite it; favorites are stored in your browser's
+`localStorage` and sort to the top of the list.
 
 500 vs 503 matters: Kuma marks both down, but the body tells you whether
 the realm is down or the checker lost contact with Blizzard.
